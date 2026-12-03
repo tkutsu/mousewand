@@ -3,8 +3,10 @@
 //! The input thread feeds trigger presses, releases and motion in, with the
 //! current time, and acts on the outputs. Motion is always forwarded to the
 //! cursor; the trigger button itself is held back until it's clear the
-//! press isn't a gesture. While the trigger is down for a gesture, wheel
-//! notches and other buttons belong to mousewand too: see [`Machine::claim`].
+//! press isn't a gesture. Nothing becomes a gesture until
+//! [`Machine::decide`] says the window under the cursor has gestures. While
+//! the trigger is down for a gesture, wheel notches and other buttons belong
+//! to mousewand too: see [`Machine::claim`].
 
 use std::time::Duration;
 
@@ -13,9 +15,9 @@ use crate::stroke::{Drawing, Recognizer, Stroke};
 
 #[derive(Clone, PartialEq, Debug)]
 pub enum Output {
-    /// The trigger went down. What it becomes isn't known yet, but the
-    /// window under the cursor can be looked up, and its app can pass the
-    /// press through: see [`Machine::pass`].
+    /// The trigger went down. What it becomes isn't known yet: the window
+    /// under the cursor is looked up, and [`Machine::decide`] says whether it
+    /// has gestures.
     Down,
     /// Send a real trigger press: a replayed click, or a hold without movement.
     Press,
@@ -56,6 +58,10 @@ enum State {
         since: Duration,
         moved: (f64, f64),
         rec: Recognizer,
+        /// Whether the window under the cursor has gestures. Until it's
+        /// known, motion is recorded but starts nothing, and other buttons
+        /// and the wheel go to the app.
+        decided: bool,
     },
     /// Held without moving: behaves as a normal button until release.
     Holding,
@@ -119,21 +125,32 @@ impl Machine {
                 since: now,
                 moved: (0.0, 0.0),
                 rec,
+                decided: false,
             };
             return vec![Output::Down];
         }
         Vec::new()
     }
 
-    /// Gives this press to the app: it becomes an ordinary held button,
-    /// pressed late, until release. For apps with gestures turned off.
-    pub fn pass(&mut self) -> Vec<Output> {
-        match self.state {
-            State::Pending { .. } | State::Gesturing { .. } => {
-                self.state = State::Holding;
-                vec![Output::Press]
-            }
-            State::Idle | State::Holding => Vec::new(),
+    /// Says whether the window under the cursor has gestures. Without,
+    /// the press is the app's: an ordinary held button, pressed late, until
+    /// release. With, the motion so far can start the gesture at once. Only
+    /// the first word counts, and only while the press is pending.
+    pub fn decide(&mut self, gestures: bool, now: Duration) -> Vec<Output> {
+        let State::Pending { decided, moved, .. } = &mut self.state else {
+            return Vec::new();
+        };
+        if *decided {
+            return Vec::new();
+        }
+        if !gestures {
+            self.state = State::Holding;
+            return vec![Output::Press];
+        }
+        *decided = true;
+        match moved.0.hypot(moved.1) > self.threshold {
+            true => self.begin(now),
+            false => Vec::new(),
         }
     }
 
@@ -165,11 +182,13 @@ impl Machine {
 
     pub fn motion(&mut self, dx: f64, dy: f64, now: Duration) -> Vec<Output> {
         match &mut self.state {
-            State::Pending { moved, rec, .. } => {
+            State::Pending {
+                moved, rec, decided, ..
+            } => {
                 rec.push(dx, dy);
                 moved.0 += dx;
                 moved.1 += dy;
-                if moved.0.hypot(moved.1) <= self.threshold {
+                if !*decided || moved.0.hypot(moved.1) <= self.threshold {
                     return Vec::new();
                 }
                 self.begin(now)
@@ -196,7 +215,10 @@ impl Machine {
 
     /// Whether wheel notches and other buttons belong to mousewand right now.
     pub fn claims(&self) -> bool {
-        matches!(self.state, State::Pending { .. } | State::Gesturing { .. })
+        matches!(
+            self.state,
+            State::Pending { decided: true, .. } | State::Gesturing { .. }
+        )
     }
 
     /// Claims a wheel notch or button press for the gesture. `None` means
@@ -204,9 +226,9 @@ impl Machine {
     /// press into a gesture, so the trigger click is never replayed.
     pub fn claim(&mut self, extra: Extra, now: Duration) -> Option<Vec<Output>> {
         let mut out = match self.state {
-            State::Pending { .. } => self.begin(now),
+            State::Pending { decided: true, .. } => self.begin(now),
             State::Gesturing { .. } => Vec::new(),
-            State::Idle | State::Holding => return None,
+            State::Pending { .. } | State::Idle | State::Holding => return None,
         };
         if let State::Gesturing { claimed, .. } = &mut self.state {
             *claimed = true;
@@ -272,6 +294,12 @@ mod tests {
         Machine::new(&Settings::default())
     }
 
+    /// A press over a window with gestures.
+    fn press(m: &mut Machine, now: Duration) {
+        assert_eq!(m.press(now), [Down]);
+        assert_eq!(m.decide(true, now), []);
+    }
+
     /// The stroke, if the outputs are just the end of a gesture.
     fn ended(out: Vec<Output>) -> Option<Stroke> {
         match out.as_slice() {
@@ -294,7 +322,7 @@ mod tests {
     #[test]
     fn still_hold_becomes_a_normal_press() {
         let mut m = machine();
-        m.press(ms(0));
+        press(&mut m, ms(0));
         assert_eq!(m.deadline(), Some(ms(300)));
         assert_eq!(m.tick(ms(299)), []);
         assert_eq!(m.tick(ms(300)), [Press]);
@@ -306,7 +334,7 @@ mod tests {
     #[test]
     fn moving_past_the_threshold_starts_a_gesture() {
         let mut m = machine();
-        m.press(ms(0));
+        press(&mut m, ms(0));
         assert_eq!(m.motion(-5.0, 0.0, ms(0)), []);
         assert_eq!(m.motion(-5.0, 0.0, ms(0)), [Begin]);
         assert_eq!(m.tick(ms(300)), [], "a gesture never times out into a press");
@@ -325,7 +353,7 @@ mod tests {
             cancel_ms: 700,
             ..Settings::default()
         });
-        m.press(ms(0));
+        press(&mut m, ms(0));
         m.motion(-40.0, 0.0, ms(10));
         assert_eq!(m.deadline(), Some(ms(710)));
         // Moving on resets the clock; a jitter doesn't.
@@ -340,30 +368,50 @@ mod tests {
             cancel_ms: 0,
             ..Settings::default()
         });
-        never.press(ms(0));
+        press(&mut never, ms(0));
         never.motion(-40.0, 0.0, ms(0));
         assert_eq!(never.deadline(), None);
     }
 
     #[test]
-    fn a_press_can_be_passed_to_the_app() {
+    fn a_press_over_a_window_without_gestures_is_the_apps() {
         let mut m = machine();
         assert_eq!(m.press(ms(0)), [Down]);
-        assert_eq!(m.pass(), [Press]);
+        assert_eq!(m.decide(false, ms(1)), [Press]);
         assert_eq!(m.motion(-50.0, 0.0, ms(5)), [], "a drag, not a gesture");
         assert_eq!(m.release(), [Release]);
 
         m.press(ms(0));
         m.motion(-50.0, 0.0, ms(5));
-        assert_eq!(m.pass(), [Press], "even once it looked like a gesture");
+        assert_eq!(m.decide(false, ms(6)), [Press], "even after moving like a gesture");
         assert_eq!(m.release(), [Release]);
-        assert_eq!(m.pass(), [], "too late: it's over");
+        assert_eq!(m.decide(false, ms(7)), [], "too late: it's over");
+    }
+
+    #[test]
+    fn nothing_starts_before_the_window_is_known() {
+        let mut m = machine();
+        m.press(ms(0));
+        assert_eq!(m.motion(-40.0, 0.0, ms(1)), [], "recorded, but no gesture yet");
+        assert_eq!(m.deadline(), Some(ms(300)), "a still press can still become a hold");
+        assert!(!m.claims(), "other buttons and the wheel go to the app");
+        assert_eq!(m.claim(Extra::Wheel(crate::Wheel::Up), ms(1)), None);
+        assert_eq!(
+            m.decide(true, ms(2)),
+            [Begin, Update("L".parse().unwrap())],
+            "the motion so far starts it at once"
+        );
+        assert_eq!(m.decide(false, ms(3)), [], "only the first word counts");
+        assert_eq!(ended(m.release()), Some("L".parse().unwrap()));
+
+        m.press(ms(0));
+        assert_eq!(m.release(), [Press, Release], "a quick click is still a click");
     }
 
     #[test]
     fn click_while_moving_is_still_a_click() {
         let mut m = machine();
-        m.press(ms(0));
+        press(&mut m, ms(0));
         assert_eq!(m.motion(9.0, 0.0, ms(0)), [Begin], "the trail shows");
         assert_eq!(m.release(), [Cancel, Press, Release], "but nothing was drawn");
     }
@@ -376,7 +424,7 @@ mod tests {
         m.press(ms(0));
         m.tick(ms(300));
         assert_eq!(m.cancel(), [Release]);
-        m.press(ms(0));
+        press(&mut m, ms(0));
         m.motion(20.0, 0.0, ms(0));
         assert_eq!(m.cancel(), [Cancel]);
         assert_eq!(m.release(), []);
@@ -387,7 +435,7 @@ mod tests {
         let mut m = machine();
         assert_eq!(m.claim(Extra::Wheel(crate::Wheel::Up), ms(0)), None, "idle: scroll normally");
 
-        m.press(ms(0));
+        press(&mut m, ms(0));
         assert_eq!(
             m.claim(Extra::Wheel(crate::Wheel::Up), ms(0)),
             Some(vec![Begin, Wheel(crate::Wheel::Up)]),
