@@ -1,34 +1,30 @@
 import { describe, expect, it } from "vitest";
 import { COMMON, groupsFor, menuLabel, shown } from "./actions";
-import { appName, newGesture, type App, type Preset } from "./api";
+import { appName, type App, type AppShortcuts } from "./api";
 
-const firefox: Preset = {
+const firefox: AppShortcuts = {
   name: "Firefox",
   classes: ["firefox", "librewolf"],
-  gestures: [
-    { ...newGesture(), value: "L", name: "Back", steps: [{ action: "keys", target: "alt+Left" }] },
-    // Unnamed, or more than one step: not offered as a ready-made action.
-    { ...newGesture(), value: "R", steps: [{ action: "keys", target: "alt+Right" }] },
-    {
-      ...newGesture(),
-      value: "UR",
-      name: "Duplicate",
-      steps: [
-        { action: "keys", target: "ctrl+l" },
-        { action: "keys", target: "alt+Enter" },
-      ],
-    },
+  shortcuts: [
+    { name: "Reader view", keys: "F9" },
+    // Replaces the common Reload.
+    { name: "Reload", keys: "ctrl+r" },
   ],
 };
 
 describe("groupsFor", () => {
-  it("puts the app's own preset first, matched by class in any case", () => {
+  it("puts the app's own shortcuts first, matched by class in any case", () => {
     const groups = groupsFor(["LibreWolf"], [firefox]);
     expect(groups[0]).toEqual({
       title: "For Firefox",
-      actions: [{ name: "Back", step: { action: "keys", target: "alt+Left" } }],
+      actions: [
+        { name: "Reader view", step: { action: "keys", target: "F9" } },
+        { name: "Reload", step: { action: "keys", target: "ctrl+r" } },
+      ],
     });
-    expect(groups.slice(1)).toEqual(COMMON);
+    const common = groups.slice(1).flatMap((g) => g.actions.map((a) => a.name));
+    expect(common).not.toContain("Reload");
+    expect(common).toContain("Back");
   });
 
   it("offers only the common actions to other apps", () => {
