@@ -3,13 +3,21 @@
 
 import { STATE, expect, test } from "./fixture";
 
-const pages = ["Firefox", "Every App", "General", "Shapes"];
+// Each page by its title, and the name of its shot.
+const pages = [
+  ["General", "general"],
+  ["Appearance", "appearance"],
+  ["All Apps", "all-apps"],
+  ["Current App (Firefox)", "firefox"],
+  ["Settings Window", "settings-window"],
+  ["Shapes", "shapes"],
+];
 
-for (const name of pages) {
+for (const [name, shot] of pages) {
   test(name, async ({ page }) => {
     await page.getByRole("navigation").getByRole("button", { name }).click();
     await expect(page.getByRole("heading", { level: 1 })).toHaveText(name);
-    await expect(page).toHaveScreenshot(`${name.toLowerCase().replace(" ", "-")}.png`);
+    await expect(page).toHaveScreenshot(`${shot}.png`);
   });
 }
 
