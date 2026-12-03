@@ -1,27 +1,27 @@
 //! Turns gesture outputs from the input thread into actions.
 
 use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use mousewand_backend::{Backend, Target, Window};
-use mousewand_core::{Action, Config, Fire, Gesture, Hint, Output, Session, Stroke, Trail, Trigger};
-use mousewand_input::{Input, Keyboards};
+use mousewand_core::{Action, Config, Fire, Gesture, Hint, Output, Session, Stroke, Trail};
+use mousewand_input::{Input, Keyboards, Press};
 
 pub struct Daemon {
     pub config: Config,
-    pub backend: Box<dyn Backend>,
+    pub backend: Arc<dyn Backend>,
     pub input: Input,
     pub overlay: Option<Box<dyn Trail>>,
     keyboards: Keyboards,
     /// Whether the notification that keyboards can't be read went out.
     told_keyboard: bool,
     paused: bool,
-    /// The target looked up when the trigger went down, for the gesture.
+    /// What was under the cursor when the last press with gestures went
+    /// down: see [`crate::lookup`].
     pressed: Option<Target>,
-    /// The press went to the app as it is: nothing until the next one.
-    passed: bool,
     active: Option<Active>,
 }
 
@@ -43,7 +43,7 @@ const STEP_GAP: Duration = Duration::from_millis(40);
 const RELEASE_TIMEOUT: Duration = Duration::from_millis(1500);
 
 impl Daemon {
-    pub fn new(config: Config, backend: Box<dyn Backend>, input: Input, overlay: Option<Box<dyn Trail>>) -> Self {
+    pub fn new(config: Config, backend: Arc<dyn Backend>, input: Input, overlay: Option<Box<dyn Trail>>) -> Self {
         Daemon {
             config,
             backend,
@@ -53,18 +53,19 @@ impl Daemon {
             told_keyboard: false,
             paused: false,
             pressed: None,
-            passed: false,
             active: None,
         }
     }
 
-    pub fn on_output(&mut self, output: Output, trigger: Trigger) {
-        if self.passed && !matches!(output, Output::Down) {
-            return;
-        }
+    /// What was under the cursor when a press with gestures went down. It
+    /// always comes before that press's gesture begins.
+    pub fn pressed(&mut self, target: Target) {
+        self.pressed = Some(target);
+    }
+
+    pub fn on_output(&mut self, output: Output, press: Press) {
         match output {
-            Output::Down => self.down(),
-            Output::Begin => self.begin(Some(trigger) == self.config.settings.global_trigger),
+            Output::Begin => self.begin(press),
             Output::Update(stroke) => {
                 log::debug!("stroke {stroke}");
                 self.read_mods();
@@ -114,7 +115,8 @@ impl Daemon {
                     self.overlay(|o| o.end(true));
                 }
             }
-            Output::Press | Output::Release => {}
+            // The lookup thread answers Down; the input thread sends the rest.
+            Output::Down | Output::Press | Output::Release => {}
         }
     }
 
@@ -142,30 +144,12 @@ impl Daemon {
         }
     }
 
-    /// Looks up what's under the cursor as soon as the trigger goes down.
-    /// An app with gestures turned off gets the press back right away.
-    fn down(&mut self) {
-        self.passed = false;
-        self.active = None;
-        let target = self.backend.pointer_target().unwrap_or_else(|e| {
-            log::warn!("can't find the window under the cursor: {e:#}");
-            Target::default()
-        });
-        let class = target.window.as_ref().map_or("", |w| w.class.as_str());
-        if !self.config.enabled_for(class) {
-            log::debug!("gestures are off over {class:?}");
-            self.passed = true;
-            self.input.pass();
-            return;
-        }
-        self.pressed = Some(target);
-    }
-
     /// Over the desktop, or when the lookup fails, the window has no id or
     /// class: it still gets the shared and global gestures. The global
     /// trigger gets only the global gestures, and keys go to whichever
     /// window has focus.
-    fn begin(&mut self, global: bool) {
+    fn begin(&mut self, press: Press) {
+        let global = Some(press.trigger) == self.config.settings.global_trigger;
         let target = self.pressed.take().unwrap_or_default();
         self.overlay(|o| o.begin(target.monitor));
         let window = target.window.unwrap_or_default();
