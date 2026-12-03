@@ -4,21 +4,26 @@
 mod config;
 mod daemon;
 mod instance;
+mod lookup;
 mod notes;
 
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::thread;
 
 use anyhow::Context;
-use mousewand_core::{Output, Trail, Trigger};
-use mousewand_input::Input;
+use mousewand_backend::{Backend, Target};
+use mousewand_core::{Output, Trail};
+use mousewand_input::{Input, Press};
 use mousewand_overlay::{Overlay, X11Overlay};
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM, SIGUSR1};
 
 use daemon::Daemon;
+use lookup::Ask;
 
 enum Msg {
-    Gesture(Output, Trigger),
+    Gesture(Output, Press),
+    /// What was under the cursor when a press with gestures went down.
+    Pressed(Target),
     ConfigChanged,
     /// Pause gestures, or resume them.
     Toggle,
@@ -74,12 +79,23 @@ fn run() -> anyhow::Result<()> {
     let mut backend = mousewand_backend::detect()?;
     // Before the overlay: on X11 it can need the compositor this starts.
     notes::show(&backend.setup());
+    let backend: Arc<dyn Backend> = backend.into();
 
     let (tx, rx) = mpsc::channel();
-    let gestures = tx.clone();
-    let input = Input::start(config.settings.clone(), move |output, trigger| {
-        let _ = gestures.send(Msg::Gesture(output, trigger));
+    let (ask, asks) = mpsc::channel();
+    let (gestures, presses) = (tx.clone(), ask.clone());
+    let input = Input::start(config.settings.clone(), move |output, press| {
+        if output == Output::Down {
+            let _ = presses.send(Ask::Press(press.id));
+        } else {
+            let _ = gestures.send(Msg::Gesture(output, press));
+        }
     })?;
+    let to_daemon = tx.clone();
+    let found = move |target| {
+        let _ = to_daemon.send(Msg::Pressed(target));
+    };
+    lookup::spawn(asks, backend.clone(), config.clone(), input.clone(), found)?;
     let changed = tx.clone();
     config::watch(&dir, move || {
         let _ = changed.send(Msg::ConfigChanged);
@@ -112,11 +128,13 @@ fn run() -> anyhow::Result<()> {
     let mut daemon = Daemon::new(config, backend, input, overlay);
     for msg in rx {
         match msg {
-            Msg::Gesture(output, trigger) => daemon.on_output(output, trigger),
+            Msg::Gesture(output, press) => daemon.on_output(output, press),
+            Msg::Pressed(target) => daemon.pressed(target),
             Msg::ConfigChanged => match config::load(&dir) {
                 Ok(new) => {
                     log::info!("config reloaded");
                     daemon.input.set_settings(new.settings.clone());
+                    let _ = ask.send(Ask::Config(Box::new(new.clone())));
                     if let Some(overlay) = &daemon.overlay {
                         overlay.set_theme(new.theme.clone());
                         overlay.set_hint_style(new.hint.clone());

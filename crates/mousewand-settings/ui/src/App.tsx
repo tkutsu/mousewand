@@ -119,14 +119,24 @@ export default function App() {
     requestAnimationFrame(() => main.current?.scrollTo({ top: main.current.scrollHeight, behavior: "smooth" }));
   };
 
-  const close = () => {
-    if (dirty && !closing) {
-      setClosing(true);
-      setStatus({ kind: "warn", text: "You have unsaved changes. Save them, or close again to discard them." });
-      return;
-    }
-    getCurrentWindow().close();
+  // Whether the window may close now; with unsaved changes, only when asked twice.
+  const mayClose = useRef<() => boolean>(() => true);
+  mayClose.current = () => {
+    if (!dirty || closing) return true;
+    setClosing(true);
+    setStatus({ kind: "warn", text: "You have unsaved changes. Save them, or close again to discard them." });
+    return false;
   };
+  const close = () => {
+    if (mayClose.current()) getCurrentWindow().close();
+  };
+  // Closing from the title bar or the compositor asks the same way.
+  useEffect(() => {
+    const unlisten = getCurrentWindow().onCloseRequested((e) => {
+      if (!mayClose.current()) e.preventDefault();
+    });
+    return () => void unlisten.then((stop) => stop());
+  }, []);
 
   // The shortcuts the settings window's gestures press.
   const shortcuts = useRef<(e: KeyboardEvent) => void>(() => {});

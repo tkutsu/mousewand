@@ -24,6 +24,15 @@ pub const VIRTUAL_NAME: &str = "mousewand virtual mouse";
 /// Identifies one grabbed physical mouse.
 type DeviceId = u64;
 
+/// One trigger press: what each output belongs to.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Press {
+    /// Counts up from the first press.
+    pub id: u64,
+    /// The main trigger or the global one.
+    pub trigger: Trigger,
+}
+
 enum Msg {
     Batch(DeviceId, Vec<InputEvent>),
     /// The mouse was unplugged or failed.
@@ -32,8 +41,8 @@ enum Msg {
     /// Types the combo, then confirms it went out.
     Type(Combo, SyncSender<()>),
     Hold(Combo),
-    /// The pending press belongs to the app under the cursor.
-    Pass,
+    /// Whether the window under the cursor of this press has gestures.
+    Decide(u64, bool),
     /// Paused, the triggers are ordinary buttons.
     Paused(bool),
     Unhold(Combo),
@@ -49,9 +58,9 @@ pub struct Input {
 
 impl Input {
     /// Grabs the mice and starts the input thread. Gesture outputs go to
-    /// `on_gesture`, with the trigger that started them: the main one or the
-    /// global one. Clicks and holds are handled here.
-    pub fn start(settings: Settings, on_gesture: impl Fn(Output, Trigger) + Send + 'static) -> anyhow::Result<Input> {
+    /// `on_gesture`, with the press they belong to. Clicks and holds are
+    /// handled here. Each [`Output::Down`] needs an answer: see [`Input::decide`].
+    pub fn start(settings: Settings, on_gesture: impl Fn(Output, Press) + Send + 'static) -> anyhow::Result<Input> {
         let device = virtual_device().context("creating the uinput device (is /dev/uinput writable?)")?;
         let (tx, rx) = mpsc::channel();
         devices::watch(settings.devices.clone(), tx.clone())?;
@@ -61,6 +70,7 @@ impl Input {
                 device,
                 machine: Machine::new(&settings),
                 active: settings.trigger,
+                press: 0,
                 settings,
                 trigger_owner: None,
                 paused: false,
@@ -87,10 +97,12 @@ impl Input {
                         let _ = done.send(());
                         result
                     }
-                    Ok(Msg::Pass) => {
-                        let outputs = router.machine.pass();
+                    Ok(Msg::Decide(press, gestures)) if press == router.press => {
+                        let outputs = router.machine.decide(gestures, start.elapsed());
                         router.act(outputs)
                     }
+                    // About a press that's over.
+                    Ok(Msg::Decide(..)) => Ok(()),
                     Ok(Msg::Paused(paused)) => {
                         router.paused = paused;
                         Ok(())
@@ -133,10 +145,11 @@ impl Input {
         }
     }
 
-    /// Hands the trigger press in progress to the app, as an ordinary
-    /// button press.
-    pub fn pass(&self) {
-        let _ = self.tx.send(Msg::Pass);
+    /// Says whether the window under the cursor when `press` went down has
+    /// gestures. Without, the press goes to the app as an ordinary button
+    /// press. Until this comes, the press can't become a gesture.
+    pub fn decide(&self, press: u64, gestures: bool) {
+        let _ = self.tx.send(Msg::Decide(press, gestures));
     }
 
     /// Paused, every trigger press goes to the app as it is, from the next one.
@@ -169,6 +182,8 @@ struct Router<F> {
     machine: Machine,
     /// The trigger the machine is handling, or handled last.
     active: Trigger,
+    /// The id of that press.
+    press: u64,
     /// The mouse whose trigger press the machine is handling.
     trigger_owner: Option<DeviceId>,
     /// Whether the triggers are ordinary buttons for now.
@@ -184,7 +199,7 @@ struct Router<F> {
     on_gesture: F,
 }
 
-impl<F: Fn(Output, Trigger)> Router<F> {
+impl<F: Fn(Output, Press)> Router<F> {
     fn batch(&mut self, id: DeviceId, events: Vec<InputEvent>, now: Duration) -> std::io::Result<()> {
         let mut forward = Vec::with_capacity(events.len());
         let mut outputs = Vec::new();
@@ -197,6 +212,13 @@ impl<F: Fn(Output, Trigger)> Router<F> {
                 EventType::KEY if self.claimed.contains(&(id, code)) => {
                     if value == 0 {
                         self.claimed.remove(&(id, code));
+                    }
+                }
+                // A button forwarded while paused, or before it became a
+                // trigger, is released the same way.
+                EventType::KEY if value == 0 && self.held.contains(&(id, code)) => {
+                    if self.track(id, code, value) {
+                        forward.push(event);
                     }
                 }
                 EventType::KEY if self.is_trigger(code) => outputs.extend(self.trigger(id, code, value, now)),
@@ -254,6 +276,7 @@ impl<F: Fn(Output, Trigger)> Router<F> {
             (1, None) => {
                 self.trigger_owner = Some(id);
                 self.active = Trigger(code);
+                self.press += 1;
                 // Each press starts with the latest settings.
                 self.machine = Machine::new(&self.settings);
                 self.machine.press(now)
@@ -337,7 +360,13 @@ impl<F: Fn(Output, Trigger)> Router<F> {
             match output {
                 Output::Press => self.key(self.active.0, 1)?,
                 Output::Release => self.key(self.active.0, 0)?,
-                gesture => (self.on_gesture)(gesture, self.active),
+                gesture => {
+                    let press = Press {
+                        id: self.press,
+                        trigger: self.active,
+                    };
+                    (self.on_gesture)(gesture, press)
+                }
             }
         }
         Ok(())

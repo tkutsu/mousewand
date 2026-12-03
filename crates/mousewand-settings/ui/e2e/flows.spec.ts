@@ -9,16 +9,16 @@ const go = (page: Page, name: string) => page.getByRole("navigation").getByRole(
 const save = (page: Page) => page.getByRole("button", { name: "Save" }).click();
 
 test("opens on the app it was drawn over", async ({ page }) => {
-  await expect(heading(page)).toHaveText("Firefox");
+  await expect(heading(page)).toHaveText("Current App (Firefox)");
   await expect(page.getByRole("switch", { name: "Gestures in Firefox" })).toHaveAttribute("aria-checked", "true");
 });
 
 test.describe("without an app", () => {
   test.use({ backend: { state: { ...STATE, app: null }, notes: [], saveError: null } });
 
-  test("opens on Every App, with no app page", async ({ page }) => {
-    await expect(heading(page)).toHaveText("Every App");
-    await expect(page.getByRole("navigation").getByRole("button")).toHaveText(["General", "Every App", "Shapes"]);
+  test("opens on All Apps, with no app page", async ({ page }) => {
+    await expect(heading(page)).toHaveText("All Apps");
+    await expect(page.getByRole("navigation").getByRole("button")).toHaveText(["General", "Appearance", "All Apps", "Settings Window", "Shapes"]);
   });
 });
 
@@ -32,7 +32,7 @@ test("turns pages from the sidebar and with Ctrl+Tab", async ({ page }) => {
 });
 
 test("adds a gesture with a ready-made action and saves it", async ({ page, calls }) => {
-  await go(page, "Every App");
+  await go(page, "All Apps");
   await expect(page.getByRole("button", { name: "Save" })).toBeDisabled();
   await page.getByRole("button", { name: "Add Gesture" }).click();
   await page.getByPlaceholder("DR").last().fill("lu");
@@ -53,7 +53,7 @@ test("adds a gesture with a ready-made action and saves it", async ({ page, call
 });
 
 test("won't save an unfinished gesture, and says why", async ({ page, calls }) => {
-  await go(page, "Every App");
+  await go(page, "All Apps");
   await page.getByRole("button", { name: "Add Gesture" }).click();
   await save(page);
   await expect(page.getByText("Some gestures aren't finished yet")).toBeVisible();
@@ -72,17 +72,19 @@ test("turns an app's gestures off", async ({ page, calls }) => {
   ]);
 });
 
-test("adds a preset, replacing gestures drawn the same way", async ({ page, calls }) => {
-  await page.getByRole("button", { name: "Add", exact: true }).click();
+test("offers the app's own shortcuts first", async ({ page, calls }) => {
+  await page.getByRole("button", { name: "Add Gesture" }).click();
+  await page.getByPlaceholder("DR").last().fill("u");
+  // The For Firefox group's first action: Reader view.
+  await page.locator("select", { has: page.locator('option[value="keys"]') }).last().selectOption("ready:0:0");
+  await expect(page.getByPlaceholder("Name this gesture").last()).toHaveValue("Reader view");
   await save(page);
   const [saved] = (await calls("save")) as Saved[];
-  // Back is replaced by the preset's, which comes after; Previous tab is
-  // drawn with Shift, so it stays.
-  expect(saved.apps[0].gestures.map((g) => g.name)).toEqual(["Forward", "Previous tab", "New tab", "Back"]);
+  expect(saved.apps[0].gestures.at(-1)).toMatchObject({ name: "Reader view", steps: [{ action: "keys", target: "F9" }] });
 });
 
-test("saves the theme picked under General", async ({ page, calls }) => {
-  await go(page, "General");
+test("saves the theme picked under Appearance", async ({ page, calls }) => {
+  await go(page, "Appearance");
   await page.getByTitle("How the trail looks as you draw").selectOption("ember");
   await page.keyboard.press("Control+s");
   const [saved] = (await calls("save")) as Saved[];
@@ -96,6 +98,16 @@ test("asks before closing with unsaved changes", async ({ page, calls }) => {
   expect(await calls("plugin:window|close")).toEqual([]);
   await page.keyboard.press("Control+w");
   await expect.poll(() => calls("plugin:window|close")).toHaveLength(1);
+});
+
+test("asks the same when the window is closed from outside", async ({ page, calls }) => {
+  const closeRequested = () => page.evaluate(() => (window as unknown as { __emit: (e: string) => void }).__emit("tauri://close-requested"));
+  await page.getByRole("switch", { name: "Gestures in Firefox" }).click();
+  await closeRequested();
+  await expect(page.getByText("You have unsaved changes.")).toBeVisible();
+  expect(await calls("plugin:window|destroy")).toEqual([]);
+  await closeRequested();
+  await expect.poll(() => calls("plugin:window|destroy")).toHaveLength(1);
 });
 
 test.describe("when saving fails", () => {
