@@ -199,6 +199,13 @@ impl<F: Fn(Output, Trigger)> Router<F> {
                         self.claimed.remove(&(id, code));
                     }
                 }
+                // A button forwarded while paused, or before it became a
+                // trigger, is released the same way.
+                EventType::KEY if value == 0 && self.held.contains(&(id, code)) => {
+                    if self.track(id, code, value) {
+                        forward.push(event);
+                    }
+                }
                 EventType::KEY if self.is_trigger(code) => outputs.extend(self.trigger(id, code, value, now)),
                 EventType::KEY if value == 1 && self.machine.claims() => {
                     outputs.extend(self.machine.claim(Extra::Button(code), now).unwrap_or_default());
