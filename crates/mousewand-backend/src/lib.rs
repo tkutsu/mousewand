@@ -35,7 +35,7 @@ pub struct Target {
     pub monitor: Option<String>,
 }
 
-pub trait Backend: Send {
+pub trait Backend: Send + Sync {
     /// The window and monitor under the cursor.
     fn pointer_target(&self) -> anyhow::Result<Target>;
     /// Gives a window keyboard focus.
