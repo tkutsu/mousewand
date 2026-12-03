@@ -37,6 +37,7 @@ export const STATE: State = {
       background: "#1c1e26",
       radius: 14,
     },
+    off: { games: true, classes: [] },
   },
   global: [
     gesture({ value: "UD", name: "Say hello", steps: [{ action: "command", target: "notify-send hello" }] }),
@@ -88,17 +89,18 @@ export const STATE: State = {
     },
     { name: "zigzag", builtIn: false, outline: [0, 1, 2, 3, 4].map((i) => [i / 4, i % 2]) },
   ],
-  presets: [
+  appShortcuts: [
     {
       name: "Firefox",
       classes: ["firefox", "librewolf"],
-      gestures: [
-        gesture({ value: "U", name: "New tab", steps: keys("ctrl+t") }),
-        gesture({ value: "L", name: "Back", steps: keys("alt+Left") }),
+      shortcuts: [
+        { name: "Reader view", keys: "F9" },
+        { name: "Reload", keys: "ctrl+r" },
       ],
     },
-    { name: "Kitty", classes: ["kitty"], gestures: [gesture({ value: "D", name: "New window", steps: keys("ctrl+shift+Enter") })] },
+    { name: "Kitty", classes: ["kitty"], shortcuts: [{ name: "Copy", keys: "ctrl+shift+c" }] },
   ],
+  gameClasses: ["steam_app_*", "*.exe", "gamescope", "steam_proton"],
 };
 
 export type Backend = {
@@ -114,15 +116,24 @@ type Call = { cmd: string; args: Record<string, unknown> };
 async function fake(page: Page, backend: Backend) {
   await page.addInitScript((backend: Backend) => {
     const calls: Call[] = [];
+    const callbacks: ((event: unknown) => void)[] = [];
+    // Each event's listener, by the callback that handles it.
+    const listeners: Record<string, number> = {};
     Object.assign(window, {
       __calls: calls,
+      /** Sends an event from the backend, like Tauri's own when the window's closed. */
+      __emit: (event: string) => callbacks[listeners[event]]?.({ event, id: 0, payload: null }),
+      __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener: () => {} },
       __TAURI_INTERNALS__: {
         metadata: { currentWindow: { label: "main" }, currentWebview: { windowLabel: "main", label: "main" } },
-        transformCallback: () => 0,
+        transformCallback: (callback: (event: unknown) => void) => callbacks.push(callback) - 1,
         unregisterCallback: () => {},
         invoke: async (cmd: string, args: Record<string, unknown>) => {
           calls.push({ cmd, args });
           switch (cmd) {
+            case "plugin:event|listen":
+              listeners[args.event as string] = args.handler as number;
+              return 0;
             case "load":
               return backend.state;
             case "notes":
