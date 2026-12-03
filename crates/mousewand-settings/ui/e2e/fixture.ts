@@ -37,6 +37,7 @@ export const STATE: State = {
       background: "#1c1e26",
       radius: 14,
     },
+    off: { games: true, classes: [] },
   },
   global: [
     gesture({ value: "UD", name: "Say hello", steps: [{ action: "command", target: "notify-send hello" }] }),
@@ -88,17 +89,18 @@ export const STATE: State = {
     },
     { name: "zigzag", builtIn: false, outline: [0, 1, 2, 3, 4].map((i) => [i / 4, i % 2]) },
   ],
-  presets: [
+  appShortcuts: [
     {
       name: "Firefox",
       classes: ["firefox", "librewolf"],
-      gestures: [
-        gesture({ value: "U", name: "New tab", steps: keys("ctrl+t") }),
-        gesture({ value: "L", name: "Back", steps: keys("alt+Left") }),
+      shortcuts: [
+        { name: "Reader view", keys: "F9" },
+        { name: "Reload", keys: "ctrl+r" },
       ],
     },
-    { name: "Kitty", classes: ["kitty"], gestures: [gesture({ value: "D", name: "New window", steps: keys("ctrl+shift+Enter") })] },
+    { name: "Kitty", classes: ["kitty"], shortcuts: [{ name: "Copy", keys: "ctrl+shift+c" }] },
   ],
+  gameClasses: ["steam_app_*", "*.exe", "gamescope", "steam_proton"],
 };
 
 export type Backend = {
