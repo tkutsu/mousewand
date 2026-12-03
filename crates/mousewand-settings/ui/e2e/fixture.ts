@@ -116,15 +116,24 @@ type Call = { cmd: string; args: Record<string, unknown> };
 async function fake(page: Page, backend: Backend) {
   await page.addInitScript((backend: Backend) => {
     const calls: Call[] = [];
+    const callbacks: ((event: unknown) => void)[] = [];
+    // Each event's listener, by the callback that handles it.
+    const listeners: Record<string, number> = {};
     Object.assign(window, {
       __calls: calls,
+      /** Sends an event from the backend, like Tauri's own when the window's closed. */
+      __emit: (event: string) => callbacks[listeners[event]]?.({ event, id: 0, payload: null }),
+      __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener: () => {} },
       __TAURI_INTERNALS__: {
         metadata: { currentWindow: { label: "main" }, currentWebview: { windowLabel: "main", label: "main" } },
-        transformCallback: () => 0,
+        transformCallback: (callback: (event: unknown) => void) => callbacks.push(callback) - 1,
         unregisterCallback: () => {},
         invoke: async (cmd: string, args: Record<string, unknown>) => {
           calls.push({ cmd, args });
           switch (cmd) {
+            case "plugin:event|listen":
+              listeners[args.event as string] = args.handler as number;
+              return 0;
             case "load":
               return backend.state;
             case "notes":
