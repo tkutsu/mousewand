@@ -283,9 +283,10 @@ impl Dir {
         for (file, text) in self.app_files()? {
             let table: toml::Table =
                 toml::from_str(&text).map_err(|e| toml_error(&format!("apps/{file}.toml"), &text, &e))?;
+            // As the daemon reads it: no `match`, or an empty one, means the file's name.
             let classes = match table.get("match").and_then(|m| m.as_array()) {
-                Some(list) => list.iter().filter_map(|c| c.as_str().map(String::from)).collect(),
-                None => vec![file.clone()],
+                Some(list) if !list.is_empty() => list.iter().filter_map(|c| c.as_str().map(String::from)).collect(),
+                _ => vec![file.clone()],
             };
             if classes.iter().any(|c| c.eq_ignore_ascii_case(class)) {
                 return Ok(App {
@@ -751,6 +752,20 @@ mod tests {
         dir.save(&again.settings, &again.global, &[app]).unwrap();
         let blender = std::fs::read_to_string(path.join("apps/blender.toml")).unwrap();
         assert!(!blender.contains("enabled"), "{blender}");
+    }
+
+    #[test]
+    fn an_empty_match_means_the_file_name() {
+        let (dir, path) = dir("empty-match");
+        let text = "match = []\n\n[[gesture]]\nstroke = \"L\"\naction = { keys = \"alt+Left\" }\n";
+        std::fs::write(path.join("apps/firefox.toml"), text).unwrap();
+        let state = dir.load(Some("firefox")).unwrap();
+        let app = state.app.unwrap();
+        assert_eq!(app.gestures, [keys("L", "alt+Left")]);
+        dir.save(&state.settings, &state.global, std::slice::from_ref(&app))
+            .unwrap();
+        let again = std::fs::read_to_string(path.join("apps/firefox.toml")).unwrap();
+        assert!(again.contains("alt+Left"), "{again}");
     }
 
     #[test]
