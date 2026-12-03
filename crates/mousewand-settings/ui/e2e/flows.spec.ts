@@ -100,6 +100,16 @@ test("asks before closing with unsaved changes", async ({ page, calls }) => {
   await expect.poll(() => calls("plugin:window|close")).toHaveLength(1);
 });
 
+test("asks the same when the window is closed from outside", async ({ page, calls }) => {
+  const closeRequested = () => page.evaluate(() => (window as unknown as { __emit: (e: string) => void }).__emit("tauri://close-requested"));
+  await page.getByRole("switch", { name: "Gestures in Firefox" }).click();
+  await closeRequested();
+  await expect(page.getByText("You have unsaved changes.")).toBeVisible();
+  expect(await calls("plugin:window|destroy")).toEqual([]);
+  await closeRequested();
+  await expect.poll(() => calls("plugin:window|destroy")).toHaveLength(1);
+});
+
 test.describe("when saving fails", () => {
   test.use({ backend: { state: STATE, notes: [], saveError: "permission denied: config.toml" } });
 
