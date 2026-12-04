@@ -1,5 +1,8 @@
 # <img src="docs/logo.svg" alt="" width="40" align="top"> mousewand
 
+> [!WARNING]
+> Not maintained for now. mousewand works in my tests but hasn't been used day to day, so expect rough edges. Issues and PRs may go unanswered.
+
 Mouse gestures for Linux. Hold a mouse button, draw a stroke, and the window under the cursor gets the action you set for that stroke in that app.
 
 ![Drawing a stroke to the left in Firefox goes back a page, and a stroke to the right goes forward again. Each leaves a short orange trail, and a hint at the bottom names the gesture.](docs/demo.gif)
